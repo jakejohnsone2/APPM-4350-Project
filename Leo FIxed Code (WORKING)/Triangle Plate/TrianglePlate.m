@@ -1,105 +1,195 @@
-clear
-close all
-clc
-%% chladni_triangle.m -> Chladni figure on a free-edge equilateral triangle plate, center drive
-% Solves lap(W) + (k + i*gamma)^2 W = -delta(x-x0)delta(y-y0),  dW/dn = 0
-% on an equilateral triangle with sums of 6 plane waves.
-% Basically the idea is reflecting the triangle across its edges to tile the whole plane, so every
-% mode is one pattern repeated in mirror images.
+%% CircularPlate.m -- Chladni figures on a free-edge circular plate, center drive
+%   lap(W) + (k + i*gamma)^2 W = -delta(r),   dW/dr = 0 at r = R
+% with Bessel modes J_n(k r) cos(n*theta), free edge J_n'(kR) = 0.
+%
+% The center screw is modeled as a point force (averaged over the screw head).
+% J_n(0) = 0 for every n >= 1, so the center force only drives the n = 0 (ring)
+% modes:  W(r) = sum_s a_s J_0(k_s r). Every pattern below is computed at a MEASURED
+% lab frequency and labeled with the nearest ring mode.
+%
 % Light regions in the plot = |W| ~ 0 = where the sand collects.
-%% 1. Plate properties and frequency to wave number
-E = 69e9;  nu = 0.33;  rho = 2700;  h = .52e-3;   % aluminum
-H = 0.1268;                                        % triangle height [m]
-L = 2*H/sqrt(3);                                   % side length [m]
-D  = E*h^3/(12*(1 - nu^2));                        % bending stiffness
-cf = sqrt(D/(rho*h));                              % omega = cf*k^2  (from k^4 = rho*h*omega^2/D)
-our_m = 3;
-our_n = 0;
-% Predicted resonances of the model is k_mn^2 = (4*pi/(3L))^2 (m^2 + m*n + n^2)
-k1  = 4*pi/(3*L);                                  % smallest wave number of the lattice
-fmn = @(m,n) cf*k1^2*(m.^2 + m.*n + n.^2)/(2*pi);  % [Hz]
-f   = fmn(our_m,our_n);                % <-- drive frequency [Hz]; replace with a lab value
+% Needs circ_roots.m and closest_mode_circle.m in the same folder.
+clear; clc; close all
 
-%% Series solution
-chladni_triangle(f, L, cf);
+%% 1. Plate properties and frequency -> wave number
+% Setting/Calculating our initial variables
+E   = 69e9;  nu = 0.33;  rho = 2700;  h = 0.64e-3;   % aluminum
+R   = 0.0745;                                        % plate radius [m]
+D   = E*h^3/(12*(1 - nu^2));                         % bending stiffness
+cf  = sqrt(D/(rho*h));                               % omega = cf*k^2
 
-%% Saving plots
-for f_lab = [230 600 1950 3390 4835], chladni_triangle(f_lab, L, cf); end
+%% 2. Numerical settings (Sec. 2.7)
+% Setting numerical settings so simulation isn't too big
+P.N   = 40;                 % ring modes kept (zeros of J_0' = zeros of J_1)
+P.Ng  = 500;                % grid points per side
+P.gam = 0.01*pi/R;          % damping gamma [1/m]; keeps resonance finite
+P.rc  = 0.0026;             % screw head radius [m]
 
-function chladni_triangle(f, L, cf)
-% Mirrored triangle pattern (for vizualization) and individual triangle
-%% Numerical settings 
-H    = sqrt(3)/2*L;            % height [m]
-x0   = L/2;  y0 = H/3;         % center drive (centroid of the triangle)
-Ng   = 1000;                   % grid points per side
-gam  = 0.01*pi/L;              % damping gamma [1/m]; keeps resonance finite
-rc   = 0.0026;                 % screw/clamp radius [m]
-k    = sqrt(2*pi*f/cf);        % wave number of the drive
-k1   = 4*pi/(3*L);             % smallest wave number of the lattice
-N    = ceil(2.5*k/k1) + 5;     % modes kept (m,n = 0..N); enough to pass 2k
+%% 3. Measured frequencies from the lab [Hz]
+% Initializing our frequencies that we found when doing the lab
+f_lab = [160 780 795 1785 2250 3580];
 
-%% 3. Series solution: sum over Lame modes (m >= n >= 0)
-x = linspace(x0 - 1.25*L, x0 + 1.25*L, Ng);      % window holds the plate + its mirror images
-y = linspace(y0 - 1.25*L, y0 + 1.25*L, Ng);
-[X, Y] = meshgrid(x, y);
-inside = (Y >= 0) & (Y <= sqrt(3)*X) & (Y <= sqrt(3)*(L - X));   % points on the plate
-dA = (x(2) - x(1))*(y(2) - y(1));                % area of one grid cell
+%% 4. Pattern at each measured frequency
+for f = f_lab
+    % Finding the response given the respective frequency
+    [Wr, r] = circle_response(f, R, cf, P);
+    % Finding the closest mode to our response
+    M = closest_mode_circle(f, cf, R, 1); 
+    
+    % Building the cartesian grid
+    [X, Y] = meshgrid(linspace(-R, R, P.Ng));
 
-W = zeros(size(X));
-fbest = inf;
-for m = 0:N
-    for n = 0:m
-        kv  = k1*[m + n/2, n*sqrt(3)/2];         % lattice wave vector
-        kmn = norm(kv);
-        % Mode = sum of 6 plane waves: kv turned by 0, 120, 240 degrees,
-        % plus the same three for kv mirrored across the x axis
-        phi  = zeros(size(X));
-        phi0 = 0;                                % value of the mode at the screw
-        for a = [0, 2*pi/3, 4*pi/3]
-            for s = [1, -1]
-                kx = cos(a)*kv(1) - sin(a)*s*kv(2);
-                ky = sin(a)*kv(1) + cos(a)*s*kv(2);
-                phi  = phi  + cos(kx*X  + ky*Y);
-                phi0 = phi0 + cos(kx*x0 + ky*y0);
-            end
+    % Giving each pixe a radius
+    Rr   = hypot(X, Y);
+
+    % Mapping the radial profile onto the grid, pixels beyond R are NaNs
+    W    = interp1(r, Wr, Rr);  
+
+    % Scaling by our maximum profile
+    Wabs = abs(W)/max(abs(Wr));
+
+    % Hiding the screw region
+    Wabs(Rr < P.rc) = NaN;    
+    
+    % Plotting for the respective frequency
+    figure;
+    imagesc([-R R], [-R R], Wabs, 'AlphaData', ~isnan(Wabs)); axis image xy;
+    % Making our zero amplitudes white so the nodal response stands out
+    colormap(flipud(gray)); caxis([0 0.15]);         
+    title(sprintf('Circle, f = %.0f Hz (nearest driven mode (0,%d), %.0f Hz)', ...
+          f, M.s, M.f_pred_Hz));
+    xlabel('x [m]'); ylabel('y [m]');
+    saveas(gcf, sprintf('circle_pattern_f%dHz.png', round(f)));
+end
+
+%% 5. Table for the report 
+% Creating the table containing the modes, lab freq, and predicted freq
+T = closest_mode_circle(f_lab, cf, R, 1);
+disp(T);
+
+%% -------------------------------Functions--------------------------------
+function [Wr, r] = circle_response(f, R, cf, P)
+    % Calculating the k value
+    k  = sqrt(2*pi*f/cf);                            % from omega = cf*k^2
+    
+    % Calculating the roots of the Bessel Function for each n value
+    jp = circ_roots(0, P.N);                         
+    
+    % Warning that makes sure we dont have too small of a max n
+    if jp(1, P.N)/R < 2*k
+        warning('N = %d may be too small for k = %.1f 1/m. Increase N.', P.N, k);
+    end
+
+    % Calculating the ring wave number, its 0 for 0x0 mode
+    kj = [0, jp(1, :)]/R;                            
+    
+    % Finite screw: average the point force over a disk of radius rc.
+    xd = kj*P.rc;
+    Fd = ones(size(xd));  nz = xd > 0;
+    Fd(nz) = 2*besselj(1, xd(nz))./xd(nz);
+    
+    % Calculating the coefficients where:
+    % <delta, phi_s> = J_0(0)*Fd = Fd;  <phi_s, phi_s> = pi R^2 J_0(j'_s)^2
+    nrm = pi*R^2*besselj(0, kj*R).^2;
+    a   = Fd ./ (nrm .* (kj.^2 - (k + 1i*P.gam)^2)); % projection coefficients
+    
+    % Setting the radius values we will evaluate
+    r  = linspace(0, R, P.Ng);
+
+    % Finding the solution
+    Wr = besselj(0, r(:)*kj) * a(:);                 % W(r)
+end
+
+function jp = circ_roots(nmax, smax)
+    %CIRC_ROOTS  Positive zeros of J_n'(x) for free-edge circular-plate modes.
+    %   jp = circ_roots(nmax, smax) returns jp(n+1, s) = s-th positive zero of
+    %   J_n'(x), n = 0..nmax, s = 1..smax. For n = 0 these are the zeros of J_1
+    %   (the rigid-body zero at x = 0 is not included).
+    
+    % Creating a function for the derivative of the Bessel function
+    dJ = @(nu, x) 0.5*(besselj(nu-1, x) - besselj(nu+1, x));   % J_n' for any n >= 0
+    
+    % Pre allocating
+    jp = zeros(nmax+1, smax);
+    
+    % For loop that goes through each mode inputted
+    for n = 0:nmax
+        % Setting a generous upper bound for the zero search
+        xmax = (smax + n/2 + 1)*pi + n;  
+    
+        % Creating a grid of x values
+        xs   = linspace(0.5, xmax, ceil(200*xmax/pi));
+    
+        % Inputting the grid into the derivative of the Bessel function
+        v    = dJ(n, xs);
+    
+        % Finding the sign changes 
+        idx  = find(v(1:end-1).*v(2:end) < 0);
+    
+        % Error message that lets us know if we didn't find any zeroes
+        if numel(idx) < smax
+            error('circ_roots:notEnoughRoots', 'Only %d zeros found for n = %d.', numel(idx), n);
         end
-        Fd = 1;                                  % finite clamp: disk-average of the source
-        if kmn > 0
-            Fd = 2*besselj(1, kmn*rc)/(kmn*rc);
-        end
-        nrm = sum(phi(inside).^2)*dA;            % int phi^2 dA over the plate
-        A = Fd*phi0/(nrm*(kmn^2 - (k + 1i*gam)^2));
-        W = W + A*phi;
-        % remember the closest mode the center screw can drive (for the title)
-        fm = cf*kmn^2/(2*pi);
-        if abs(phi0) > 1e-6 && abs(fm - f) < abs(fbest - f)
-            fbest = fm;  mbest = m;  nbest = n;
+    
+        % For loop that goes through each zero found and refines them for
+        % precision
+        for s = 1:smax
+            jp(n+1, s) = fzero(@(t) dJ(n, t), [xs(idx(s)), xs(idx(s)+1)]);
         end
     end
 end
 
-%% 4. Plot |W| (light = no motion = sand)
-Wabs = abs(W)/max(abs(W(inside)));
-Wabs(hypot(X - x0, Y - y0) < rc) = NaN;          % hide the screw region
-xt = [0, L, L/2, 0];  yt = [0, 0, H, 0];         % triangle outline
-
-% Figure 1: full mirrored pattern
-figure;
-imagesc(x, y, Wabs, 'AlphaData', ~isnan(Wabs)); axis image xy;
-colormap(flipud(gray)); caxis([0 0.15]);        
-hold on; plot(xt, yt, 'r-', 'LineWidth', 1.5); hold off;   % the real plate
-title(sprintf('Triangle plate (mirrored), f = %.1f Hz, Mode: m = %.0f n = %.0f', f, mbest, nbest));
-xlabel('x [m]'); ylabel('y [m]');
-saveas(gcf, "triangle_full_pattern_f" + num2str(round(f)) + "Hz.png");
-
-% Figure 2: just the single triangle
-Wtri = Wabs;
-Wtri(~inside) = NaN;                             % hide everything off the plate
-figure;
-imagesc(x, y, Wtri, 'AlphaData', ~isnan(Wtri)); axis image xy;
-colormap(flipud(gray)); caxis([0 0.15]);
-xlim([0 L]); ylim([0 H]);
-title(sprintf('Triangle plate, f = %.1f Hz, Mode: m = %.0f n = %.0f', f, mbest, nbest));
-xlabel('x [m]'); ylabel('y [m]');
-saveas(gcf, "triangle_pattern_f" + num2str(round(f)) + "Hz.png");
+function T = closest_mode_circle(f_meas, cf, R, nShow)
+    %CLOSEST_MODE_CIRCLE  Nearest circular-plate resonances that a center force can drive.
+    %   T = closest_mode_circle(f_meas, cf, R)          nearest ring mode for each f
+    %   T = closest_mode_circle(f_meas, cf, R, nShow)   nShow candidates per f
+    %
+    %   f_meas : measured frequency or vector of frequencies [Hz]
+    %   cf     : sqrt(D/(rho*h)), so f = cf*k^2/(2*pi)
+    %   R      : plate radius [m]
+    %
+    % Model: f_ns = cf*(j'_ns/R)^2/(2*pi), where j'_ns is the s-th positive zero of J_n'.
+    % A center force only drives modes that are nonzero at r = 0. Since J_n(0) = 0 for
+    % every n >= 1, only the n = 0 (ring) modes are listed. The rigid mode (k = 0) is
+    % excluded. Needs circ_roots.m.
+    
+    if nargin < 4 || isempty(nShow), nShow = 1; end
+    
+    % Pre allocating the matrix
+    rows = [];
+    
+    % For loop that goes through each of our lab frequencies
+    for f = f_meas(:).'
+        % Finding the value of the derivative of the Bessel function at our
+        % frequency
+        xneed = R*sqrt(2*pi*f/cf);
+    
+        % Setting the max for the roots were going to search
+        smax  = ceil(2*xneed/pi) + 3;            
+    
+        % Calculating the zeros of our Bessel Function
+        jp    = circ_roots(0, smax);     
+    
+        % Setting the index of each root
+        s     = (1:smax).';
+    
+        % Predicting the frequency of our surviving modes
+        fpred = cf*(jp(1, :).'/R).^2/(2*pi);
+    
+        % Finding the error between the predicted frequency and lab frequency
+        err   = 100*(fpred - f)/f;
+    
+    
+        % Sorting by the smallest error
+        [~, idx] = sort(abs(err));
+        idx = idx(1:min(nShow, numel(idx)));
+        
+        % Appending the matrix such that we are only left with one candidate
+        % per lab frequency
+        rows = [rows; repmat(f, numel(idx), 1), zeros(numel(idx), 1), s(idx), fpred(idx), err(idx)]; %#ok<AGROW>
+    end
+    
+    % Outputing the final table
+    T = array2table(rows, 'VariableNames', {'f_meas_Hz', 'n', 's', 'f_pred_Hz', 'error_pct'});
 end
+
