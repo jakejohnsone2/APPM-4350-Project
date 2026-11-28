@@ -1,4 +1,4 @@
-%% TrianglePlate.m -- Chladni figures on a free-edge equilateral triangle, center drive
+1%% TrianglePlate.m -- Chladni figures on a free-edge equilateral triangle, center drive
 % Model (Report Sec. 2.3, 2.6):
 %   lap(W) + (k + i*gamma)^2 W = -delta(x-x0) delta(y-y0),   dW/dn = 0 on the edges
 % with Lame's modes: each mode is a sum of 6 plane waves (tri_mode.m),
